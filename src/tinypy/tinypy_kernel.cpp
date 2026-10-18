@@ -1735,8 +1735,7 @@ namespace pybind
 
         size_t source_size = std::strlen( _source );
         tinypy_compile_options_t options;
-        tinypy_compile_options_init( &options, TINYPY_COMPILE_EXEC );
-        options.optimize_level = m_optimize_level;
+        this->make_compile_options_( TINYPY_COMPILE_EXEC, &options );
         tinypy_error_t * error = nullptr;
         tinypy_value_t * code = tinypy_compile_source( m_vm, _source, source_size, _file, std::strlen( _file ), &options, &error );
         if( code == nullptr )
@@ -1758,8 +1757,7 @@ namespace pybind
 
         size_t source_size = std::strlen( _source );
         tinypy_compile_options_t options;
-        tinypy_compile_options_init( &options, TINYPY_COMPILE_EVAL );
-        options.optimize_level = m_optimize_level;
+        this->make_compile_options_( TINYPY_COMPILE_EVAL, &options );
         tinypy_error_t * error = nullptr;
         tinypy_value_t * result = tinypy_eval_source( m_vm, _source, source_size, "<eval>", 6, detail::value_cast( _globals ), detail::value_cast( _locals ), &options, &error );
         if( result == nullptr )
@@ -1781,8 +1779,7 @@ namespace pybind
 
         size_t source_size = std::strlen( _source );
         tinypy_compile_options_t options;
-        tinypy_compile_options_init( &options, TINYPY_COMPILE_EXEC );
-        options.optimize_level = m_optimize_level;
+        this->make_compile_options_( TINYPY_COMPILE_EXEC, &options );
         tinypy_error_t * error = nullptr;
         tinypy_value_t * result = tinypy_exec_source( m_vm, _source, source_size, "<exec>", 6, detail::value_cast( _globals ), detail::value_cast( _locals ), &options, &error );
         if( result == nullptr )
@@ -1803,8 +1800,7 @@ namespace pybind
         }
 
         tinypy_compile_options_t options;
-        tinypy_compile_options_init( &options, TINYPY_COMPILE_EXEC );
-        options.optimize_level = m_optimize_level;
+        this->make_compile_options_( TINYPY_COMPILE_EXEC, &options );
 
         tinypy_error_t * error = nullptr;
         tinypy_value_t * code = tinypy_compile_source( m_vm, _source, std::strlen( _source ), _filename, std::strlen( _filename ), &options, &error );
@@ -2412,8 +2408,7 @@ namespace pybind
         }
 
         tinypy_compile_options_t options;
-        tinypy_compile_options_init( &options, TINYPY_COMPILE_EXEC );
-        options.optimize_level = m_optimize_level;
+        this->make_compile_options_( TINYPY_COMPILE_EXEC, &options );
 
         tinypy_error_t * error = nullptr;
         tinypy_value_t * code = tinypy_compile_source( m_vm, _source, std::strlen( _source ), _filename, std::strlen( _filename ), &options, &error );
@@ -4267,6 +4262,16 @@ namespace pybind
         kernel->display_error_( _items[0], _items[1], _items[2] );
 
         return tinypy_none_get( kernel->vm() );
+    }
+    //////////////////////////////////////////////////////////////////////////
+    void tinypy_kernel::make_compile_options_( tinypy_compile_mode_e _mode, tinypy_compile_options_t * const _options ) const
+    {
+        tinypy_compile_options_init( _options, _mode );
+        _options->optimize_level = m_optimize_level;
+
+        // As Py_CompileString and PyRun_String, a source is a string, whose
+        // bytes need no PEP 263 encoding declaration, rather than a file.
+        _options->flags |= TINYPY_COMPILE_FLAG_STRING_SOURCE;
     }
     //////////////////////////////////////////////////////////////////////////
     void tinypy_kernel::write_stderr_( const char * _text )

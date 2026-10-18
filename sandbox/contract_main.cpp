@@ -2868,6 +2868,49 @@ regression5_reported_ok = 'regression5 generator' in regression5_text and 'regre
         _kernel->remove_scope<regression5_entity_t>();
     }
 
+    static bool string_source_bytes( pybind::kernel_interface * _kernel, PyObject * _value )
+    {
+        size_t size = 0;
+        const char * bytes = _kernel->string_to_char_and_size( _value, &size );
+
+        return bytes != nullptr && size == 4 && std::memcmp( bytes, "\xd0\x92\xd1\x8b", 4 ) == 0;
+    }
+
+    static void check_string_sources( pybind::kernel_interface * _kernel, PyObject * _module )
+    {
+        // As Py_CompileString and PyRun_String, every source is a string:
+        // UTF-8 text needs no PEP 263 encoding declaration and its bytes stay
+        // as they are.
+        PyObject * code = _kernel->code_compile_file( "# \xd0\x92\xd1\x8b\nstring_source_text = '\xd0\x92\xd1\x8b'\n", "string_source.py" );
+        PYBIND_CONTRACT_ASSERT( code != nullptr );
+        PyObject * sourceModule = _kernel->module_execcode( "string_source", code );
+        _kernel->decref( code );
+        PYBIND_CONTRACT_ASSERT( sourceModule != nullptr );
+        PyObject * text = _kernel->get_attrstring( sourceModule, "string_source_text" );
+        PYBIND_CONTRACT_ASSERT( string_source_bytes( _kernel, text ) == true );
+        _kernel->decref( text );
+
+        PyObject * reloaded = _kernel->module_reload_source( sourceModule, "string_source_text = '\xd0\x92\xd1\x8b' # \xd0\x92\xd1\x8b\n", "string_source.py" );
+        PYBIND_CONTRACT_ASSERT( reloaded != nullptr );
+        _kernel->decref( reloaded );
+        _kernel->decref( sourceModule );
+
+        PyObject * dict = _kernel->module_dict( _module );
+        PyObject * executed = _kernel->exec_file( "string_source_file = '\xd0\x92\xd1\x8b'\n", dict, dict );
+        PYBIND_CONTRACT_ASSERT( executed != nullptr );
+        _kernel->decref( executed );
+        PYBIND_CONTRACT_ASSERT( string_source_bytes( _kernel, _kernel->dict_getstring( dict, "string_source_file" ) ) == true );
+
+        PyObject * sourced = _kernel->exec_source( "string_source_exec = '\xd0\x92\xd1\x8b'\n", "string_source_exec.py", dict, dict );
+        PYBIND_CONTRACT_ASSERT( sourced != nullptr );
+        _kernel->decref( sourced );
+        PYBIND_CONTRACT_ASSERT( string_source_bytes( _kernel, _kernel->dict_getstring( dict, "string_source_exec" ) ) == true );
+
+        PyObject * evaluated = _kernel->eval_string( "'\xd0\x92\xd1\x8b'", dict, dict );
+        PYBIND_CONTRACT_ASSERT( string_source_bytes( _kernel, evaluated ) == true );
+        _kernel->decref( evaluated );
+    }
+
     static void check_kernel_reinitialize( pybind::allocator_interface * _allocator, const pybind::kernel_config_t & _config )
     {
         // A kernel initialized again works, and the C++ destructor of an object
@@ -3546,6 +3589,7 @@ int main()
     detail::check_third_review_regressions( kernel, module );
     detail::check_fourth_review_regressions( kernel, module );
     detail::check_fifth_review_regressions( kernel, module );
+    detail::check_string_sources( kernel, module );
 
     kernel->set_current_module( nullptr );
     kernel->module_fini( module );
