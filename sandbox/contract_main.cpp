@@ -2876,6 +2876,25 @@ regression5_reported_ok = 'regression5 generator' in regression5_text and 'regre
         return bytes != nullptr && size == 4 && std::memcmp( bytes, "\xd0\x92\xd1\x8b", 4 ) == 0;
     }
 
+    static pybind::object string_source_half( pybind::kernel_interface * _kernel, PyObject * _source )
+    {
+        PyObject * dict = _kernel->dict_new();
+        PyObject * executed = _kernel->exec_source( _kernel->string_to_char( _source ), "string_source_future.py", dict, dict );
+
+        if( executed == nullptr )
+        {
+            _kernel->decref( dict );
+
+            pybind::throw_exception( "string source half failed" );
+        }
+
+        _kernel->decref( executed );
+        pybind::object half( _kernel, _kernel->dict_getstring( dict, "half" ), pybind::borrowed );
+        _kernel->decref( dict );
+
+        return half;
+    }
+
     static void check_string_sources( pybind::kernel_interface * _kernel, PyObject * _module )
     {
         // As Py_CompileString and PyRun_String, every source is a string:
@@ -2909,6 +2928,16 @@ regression5_reported_ok = 'regression5 generator' in regression5_text and 'regre
         PyObject * evaluated = _kernel->eval_string( "'\xd0\x92\xd1\x8b'", dict, dict );
         PYBIND_CONTRACT_ASSERT( string_source_bytes( _kernel, evaluated ) == true );
         _kernel->decref( evaluated );
+
+        // A source compiled while a frame with __future__ features runs, as a
+        // module a script imports, keeps the classic semantics. The frame
+        // takes true division from compile flags (CO_FUTURE_DIVISION), which
+        // need no __future__ module.
+        pybind::def_function_kernel( _kernel, "string_source_half", &string_source_half, _module );
+        PyObject * future = _kernel->exec_file( "exec compile(\"string_source_future_ok = 1 / 2 == 0.5 and string_source_half('half = 1 / 2') == 0\\n\", 'string_source_future.py', 'exec', 0x2000)\n", dict, dict );
+        PYBIND_CONTRACT_ASSERT( future != nullptr );
+        _kernel->decref( future );
+        PYBIND_CONTRACT_ASSERT( regression_flag( _kernel, dict, "string_source_future_ok" ) == true );
     }
 
     static void check_kernel_reinitialize( pybind::allocator_interface * _allocator, const pybind::kernel_config_t & _config )

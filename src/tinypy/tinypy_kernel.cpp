@@ -4270,8 +4270,10 @@ namespace pybind
         _options->optimize_level = m_optimize_level;
 
         // As Py_CompileString and PyRun_String, a source is a string, whose
-        // bytes need no PEP 263 encoding declaration, rather than a file.
+        // bytes need no PEP 263 encoding declaration, rather than a file, and
+        // it takes no __future__ features from the frame that compiles it.
         _options->flags |= TINYPY_COMPILE_FLAG_STRING_SOURCE;
+        _options->dont_inherit = TINYPY_TRUE;
     }
     //////////////////////////////////////////////////////////////////////////
     void tinypy_kernel::write_stderr_( const char * _text )
