@@ -214,6 +214,8 @@ namespace detail
         size_t calls = 0;
         size_t lines = 0;
         size_t returns = 0;
+        size_t exceptions = 0;
+        bool exceptionTuple = false;
         bool evaluatedFrame = false;
         bool changedLocal = false;
     };
@@ -250,6 +252,20 @@ namespace detail
         else if( _event.event == pybind::debugger_event_e::return_ )
         {
             ++capture->returns;
+        }
+        else if( _event.event == pybind::debugger_event_e::exception )
+        {
+            ++capture->exceptions;
+
+            // As call_exc_trace: the argument is the (type, value, traceback)
+            // of the exception, whose traceback already holds the frame.
+            PyObject * argument = _event.argument;
+            if( argument != nullptr && capture->kernel->tuple_check( argument ) == true && capture->kernel->tuple_size( argument ) == 3 )
+            {
+                PyObject * type = capture->kernel->tuple_getitem( argument, 0 );
+                PyObject * traceback = capture->kernel->tuple_getitem( argument, 2 );
+                capture->exceptionTuple = capture->kernel->type_check( type ) == true && capture->kernel->traceback_check( traceback ) == true;
+            }
         }
     }
 
@@ -3105,7 +3121,7 @@ int main()
     detail::debugger_capture_t debuggerCapture;
     debuggerCapture.kernel = kernel;
     PYBIND_CONTRACT_ASSERT( kernel->debugger_set_trace( &detail::capture_debugger, &debuggerCapture ) == true );
-    const char debuggerSource[] = "def debug_target():\n    value = 1\n    value = value + 1\n    return value\n";
+    const char debuggerSource[] = "def debug_target():\n    value = 1\n    value = value + 1\n    return value\ndef debug_raise():\n    try:\n        raise KeyError('k')\n    except KeyError:\n        return 1\n";
     PyObject * debuggerCodeResult = kernel->exec_file( debuggerSource, kernel->module_dict( module ), kernel->module_dict( module ) );
     PYBIND_CONTRACT_ASSERT( debuggerCodeResult != nullptr );
     kernel->decref( debuggerCodeResult );
@@ -3120,6 +3136,13 @@ int main()
     PYBIND_CONTRACT_ASSERT( debuggerCapture.returns != 0 );
     PYBIND_CONTRACT_ASSERT( debuggerCapture.evaluatedFrame == true );
     PYBIND_CONTRACT_ASSERT( debuggerCapture.changedLocal == true );
+    PyObject * debugRaise = kernel->get_attrstring( module, "debug_raise" );
+    PyObject * debugRaiseResult = kernel->ask_native( debugRaise, debugArgs );
+    PYBIND_CONTRACT_ASSERT( debugRaiseResult != nullptr );
+    PYBIND_CONTRACT_ASSERT( debuggerCapture.exceptions != 0 );
+    PYBIND_CONTRACT_ASSERT( debuggerCapture.exceptionTuple == true );
+    kernel->decref( debugRaiseResult );
+    kernel->decref( debugRaise );
     kernel->decref( debugResult );
     kernel->decref( debugArgs );
     kernel->decref( debugTarget );

@@ -14,6 +14,7 @@
 
 #include <cassert>
 #include <climits>
+#include <cstddef>
 #include <cstdio>
 #include <cstring>
 #include <cwchar>
@@ -540,9 +541,40 @@ namespace pybind
             return;
         }
 
+        // As call_exc_trace of CPython: an exception event passes the
+        // (type, value, traceback) tuple, which tinypy can make since the
+        // struct_size that covers the type; an event whose tuple cannot be
+        // made is not reported.
+        tinypy_value_t * exceptionArgument = nullptr;
+
+        if( _event->event == TINYPY_DEBUGGER_EVENT_EXCEPTION && _event->struct_size >= offsetof( tinypy_debugger_event_t, exception_type ) + sizeof( _event->exception_type ) )
+        {
+            tinypy_value_t * none = tinypy_none_get( kernel->m_vm );
+            tinypy_value_t * type = _event->exception_type != nullptr ? _event->exception_type : none;
+            tinypy_value_t * value = _event->exception != nullptr ? _event->exception : none;
+            tinypy_value_t * traceback = _event->traceback != nullptr ? _event->traceback : none;
+            tinypy_value_t * items[3] = {type, value, traceback};
+            exceptionArgument = tinypy_tuple_from_items( kernel->m_vm, items, 3 );
+            tinypy_release( none );
+
+            if( exceptionArgument == nullptr )
+            {
+                tinypy_vm_clear_error( kernel->m_vm );
+
+                return;
+            }
+
+            event.argument = detail::object_cast( exceptionArgument );
+        }
+
         kernel->m_debuggerTracing = true;
         kernel->m_debuggerHandler( kernel->m_debuggerUserData, event );
         kernel->m_debuggerTracing = false;
+
+        if( exceptionArgument != nullptr )
+        {
+            tinypy_release( exceptionArgument );
+        }
     }
 #endif
     //////////////////////////////////////////////////////////////////////////
