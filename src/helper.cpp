@@ -1,5 +1,6 @@
 #include "pybind/helper.hpp"
 #include "pybind/tuple.hpp"
+#include "pybind/exception.hpp"
 
 namespace pybind
 {
@@ -70,6 +71,11 @@ namespace pybind
     detail::extract_operator_t tuple_getitem_t( kernel_interface * _kernel, PyObject * _tuple, size_t _it )
     {
         PyObject * py_item = _kernel->tuple_getitem( _tuple, _it );
+
+        if( py_item == nullptr )
+        {
+            pybind::throw_exception( "tuple_getitem_t: unable to get item %zu", _it );
+        }
 
         return detail::extract_operator_t( _kernel, py_item );
     }
