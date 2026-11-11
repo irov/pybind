@@ -11,7 +11,7 @@
 namespace pybind
 {
     //////////////////////////////////////////////////////////////////////////
-    class tinypy_kernel
+    class tinypy_kernel final
         : public kernel_interface
     {
     public:
@@ -332,6 +332,7 @@ namespace pybind
         void report_traceback_( const char * _format, va_list _args );
         void report_error_( tinypy_error_t * _error );
         bool report_pending_error_();
+        bool initialize_build_profile_( const tinypy_allocator_t & _allocator, const kernel_config_t & _config );
         void make_compile_options_( tinypy_compile_mode_e _mode, tinypy_compile_options_t * const _options ) const;
         void display_error_( tinypy_value_t * _type, tinypy_value_t * _value, tinypy_value_t * _traceback );
         void write_stderr_( const char * _text );
@@ -347,8 +348,10 @@ namespace pybind
         allocator_interface * m_allocator;
 
         int32_t m_optimize_level;
+        uint32_t m_compile_feature_flags;
         bool m_cycleDiagnostics;
         tinypy_vm_t * m_vm;
+        tinypy_build_profile_t * m_build_profile;
 
         PyObject * m_current_module;
         PyObject * m_sys;

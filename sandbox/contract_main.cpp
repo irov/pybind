@@ -21,6 +21,10 @@
 #include "pybind/internal_call.hpp"
 #include "pybind/pickle.hpp"
 
+#if defined(PYBIND_BACKEND_TINYPY)
+#   include "tinypy/tinypy.hpp"
+#endif
+
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -208,6 +212,7 @@ namespace detail
         uint32_t line = 0;
     };
 
+#if !defined(PYBIND_BACKEND_TINYPY) || defined(TINYPY_DEBUGGER)
     struct debugger_capture_t
     {
         pybind::kernel_interface * kernel = nullptr;
@@ -268,6 +273,8 @@ namespace detail
             }
         }
     }
+
+#endif
 
     static void capture_exception( void * _userData, PyTypeObject * _type, PyObject * _value, PyObject * _traceback )
     {
@@ -2956,6 +2963,186 @@ regression5_reported_ok = 'regression5 generator' in regression5_text and 'regre
         PYBIND_CONTRACT_ASSERT( regression_flag( _kernel, dict, "string_source_future_ok" ) == true );
     }
 
+#if defined(PYBIND_BACKEND_TINYPY)
+    static void check_meta_templates( test_allocator * _allocator )
+    {
+        const char * templateSource =
+            "@meta.template\n"
+            "def Template():\n"
+            "    @meta.emit\n"
+            "    def generated_meta():\n"
+            "        return 42\n"
+            "meta.expand(Template)\n"
+            "meta_value = generated_meta()\n";
+        std::string source = templateSource;
+        source += "exec meta_source\nexec compile(meta_source, '<dynamic>', 'exec', 0, True)\n"
+            "def nested_meta():\n    exec meta_source\n    return locals()['meta_value']\n"
+            "nested_meta_value = nested_meta()\n";
+
+        for( int32_t optimize = 0; optimize != 3; ++optimize )
+        {
+            for( size_t flagCount = 0; flagCount != 2; ++flagCount )
+            {
+                const char * const names[] = {"_DEVELOPMENT"};
+                pybind::kernel_config_t config;
+                config.optimize_level = optimize;
+                config.enable_meta = true;
+                config.debug_flag_names = names;
+                config.debug_flag_count = flagCount;
+                pybind::kernel_interface * kernel = pybind::initialize( _allocator, config );
+                PYBIND_CONTRACT_ASSERT( kernel != nullptr );
+
+                PyObject * module = kernel->module_init( "meta_templates" );
+                kernel->incref( module );
+                kernel->set_current_module( module );
+                PyObject * dict = kernel->module_dict( module );
+                PyObject * text = kernel->ptr_string( templateSource );
+                PYBIND_CONTRACT_ASSERT( kernel->dict_setstring( dict, "meta_source", text ) == true );
+                kernel->decref( text );
+
+                PyObject * code = kernel->compile_string( source.c_str(), "meta_templates.py" );
+                PYBIND_CONTRACT_ASSERT( code != nullptr );
+                size_t size;
+                tinypy_value_t * value = reinterpret_cast<tinypy_value_t *>(code);
+                PYBIND_CONTRACT_ASSERT( tinypy_marshal_dump_code_v2( value, nullptr, 0, &size, nullptr, nullptr ) == TINYPY_MARSHAL_OK );
+                std::vector<uint8_t> bytes( size );
+                PYBIND_CONTRACT_ASSERT( tinypy_marshal_dump_code_v2( value, bytes.data(), size, &size, nullptr, nullptr ) == TINYPY_MARSHAL_OK );
+                PyObject * loadedCode = kernel->marshal_get_object( bytes.data(), bytes.size() );
+                PYBIND_CONTRACT_ASSERT( loadedCode != nullptr );
+
+                for( int32_t path = 0; path != 5; ++path )
+                {
+                    PyObject * result;
+                    switch( path )
+                    {
+                    case 0: result = kernel->exec_file( source.c_str(), dict, dict ); break;
+                    case 1: result = kernel->exec_source( source.c_str(), "meta_templates.py", dict, dict ); break;
+                    case 2: result = kernel->module_reload_source( module, source.c_str(), "meta_templates.py" ); break;
+                    case 3: result = kernel->module_execcode( "meta_templates", code ); break;
+                    default: result = kernel->module_execcode( "meta_templates", loadedCode ); break;
+                    }
+                    PYBIND_CONTRACT_ASSERT( result != nullptr );
+                    kernel->decref( result );
+                    PyObject * matches = kernel->eval_string( "meta_value == 42 and nested_meta_value == 42", dict, dict );
+                    PYBIND_CONTRACT_ASSERT( matches != nullptr && kernel->is_true( matches ) == true );
+                    kernel->decref( matches );
+                }
+
+                kernel->decref( loadedCode );
+                kernel->decref( code );
+                kernel->set_current_module( nullptr );
+                kernel->module_fini( module );
+                kernel->decref( module );
+                kernel->destroy();
+                PYBIND_CONTRACT_ASSERT( _allocator->allocations() == 0 );
+            }
+        }
+    }
+
+    static void check_debug_flags( test_allocator * _allocator )
+    {
+        const char * source =
+            "events = []\n"
+            "if _DEVELOPMENT is True:\n    events.append(1)\nelse:\n    events.append(2)\n"
+            "if not _DEVELOPMENT:\n    events.append(3)\nelse:\n    events.append(4)\n"
+            "if _DEVELOPMENT or True:\n    events.append(5)\n"
+            "if __debug__ is True and _DEVELOPMENT is True:\n    events.append(6)\n"
+            "regular = True\nif regular:\n    events.append(7)\n"
+            "exec 'if _DEVELOPMENT:\\n    events.append(8)\\nelse:\\n    events.append(9)\\n'\n"
+            "exec compile('if _DEVELOPMENT:\\n    events.append(10)\\nelse:\\n    events.append(11)\\n', '<dynamic>', 'exec', 0, True)\n"
+            "def nested():\n    exec 'if _DEVELOPMENT:\\n    events.append(12)\\nelse:\\n    events.append(13)\\n'\n"
+            "nested()\n";
+
+        for( int32_t optimize = 0; optimize != 3; ++optimize )
+        {
+            char name[] = "_DEVELOPMENT";
+            const char * names[] = {name};
+            pybind::kernel_config_t config;
+            config.optimize_level = optimize;
+            config.debug_flag_names = names;
+            config.debug_flag_count = 1;
+            pybind::kernel_interface * kernel = pybind::initialize( _allocator, config );
+            PYBIND_CONTRACT_ASSERT( kernel != nullptr );
+            name[1] = 'X';
+
+            PyObject * module = kernel->module_init( "debug_flags" );
+            kernel->incref( module );
+            kernel->set_current_module( module );
+            PyObject * dict = kernel->module_dict( module );
+            PyObject * builtins = kernel->get_builtins();
+            PyObject * builtinsDict = kernel->module_dict( builtins );
+
+            PyObject * guard = kernel->code_compile_file( "if _DEVELOPMENT:\n    debug_only()\nelse:\n    else_only()\n", "guard.py" );
+            PYBIND_CONTRACT_ASSERT( guard != nullptr );
+            PyObject * guardNames = kernel->get_attrstring( guard, "co_names" );
+            PYBIND_CONTRACT_ASSERT( (kernel->tuple_size( guardNames ) == 0) == (optimize != 0) );
+            kernel->decref( guardNames );
+            kernel->decref( guard );
+
+            PyObject * code = kernel->compile_string( source, "debug_flags.py" );
+            PYBIND_CONTRACT_ASSERT( code != nullptr );
+            size_t size;
+            tinypy_value_t * value = reinterpret_cast<tinypy_value_t *>(code);
+            PYBIND_CONTRACT_ASSERT( tinypy_marshal_dump_code_v2( value, nullptr, 0, &size, nullptr, nullptr ) == TINYPY_MARSHAL_OK );
+            std::vector<uint8_t> bytes( size );
+            PYBIND_CONTRACT_ASSERT( tinypy_marshal_dump_code_v2( value, bytes.data(), size, &size, nullptr, nullptr ) == TINYPY_MARSHAL_OK );
+            PyObject * loadedCode = kernel->marshal_get_object( bytes.data(), bytes.size() );
+            PYBIND_CONTRACT_ASSERT( loadedCode != nullptr );
+
+            for( int32_t enabled = 0; enabled != 2; ++enabled )
+            {
+                PyObject * flag = kernel->ptr_bool( enabled != 0 );
+                PYBIND_CONTRACT_ASSERT( kernel->dict_setstring( builtinsDict, "_DEVELOPMENT", flag ) == true );
+                kernel->decref( flag );
+                const char * expected = optimize != 0 ? "events == [7]" : enabled != 0 ? "events == [1, 4, 5, 6, 7, 8, 10, 12]" : "events == [2, 3, 5, 7, 9, 11, 13]";
+
+                for( int32_t path = 0; path != 5; ++path )
+                {
+                    PyObject * result;
+                    switch( path )
+                    {
+                    case 0: result = kernel->exec_file( source, dict, dict ); break;
+                    case 1: result = kernel->exec_source( source, "debug_flags.py", dict, dict ); break;
+                    case 2: result = kernel->module_reload_source( module, source, "debug_flags.py" ); break;
+                    case 3: result = kernel->module_execcode( "debug_flags", code ); break;
+                    default: result = kernel->module_execcode( "debug_flags", loadedCode ); break;
+                    }
+                    PYBIND_CONTRACT_ASSERT( result != nullptr );
+                    kernel->decref( result );
+                    PyObject * matches = kernel->eval_string( expected, dict, dict );
+                    PYBIND_CONTRACT_ASSERT( matches != nullptr && kernel->is_true( matches ) == true );
+                    kernel->decref( matches );
+                }
+            }
+
+            kernel->decref( loadedCode );
+            kernel->decref( code );
+            kernel->set_current_module( nullptr );
+            kernel->module_fini( module );
+            kernel->decref( module );
+            kernel->destroy();
+            PYBIND_CONTRACT_ASSERT( _allocator->allocations() == 0 );
+        }
+
+        const char * invalidNames[] = {"not.an.identifier", "_DEVELOPMENT", "_DEVELOPMENT"};
+        pybind::kernel_config_t invalid;
+        invalid.debug_flag_names = invalidNames;
+        invalid.debug_flag_count = 1;
+        PYBIND_CONTRACT_ASSERT( pybind::initialize( _allocator, invalid ) == nullptr );
+        invalid.debug_flag_names = &invalidNames[1];
+        invalid.debug_flag_count = 2;
+        PYBIND_CONTRACT_ASSERT( pybind::initialize( _allocator, invalid ) == nullptr );
+        invalid.debug_flag_names = nullptr;
+        PYBIND_CONTRACT_ASSERT( pybind::initialize( _allocator, invalid ) == nullptr );
+        invalid.debug_flag_names = &invalidNames[1];
+        invalid.debug_flag_count = 1;
+        invalid.max_heap_bytes = 1;
+        PYBIND_CONTRACT_ASSERT( pybind::initialize( _allocator, invalid ) == nullptr );
+        PYBIND_CONTRACT_ASSERT( pybind::get_kernel() == nullptr );
+        PYBIND_CONTRACT_ASSERT( _allocator->allocations() == 0 );
+    }
+#endif
+
     static void check_kernel_reinitialize( pybind::allocator_interface * _allocator, const pybind::kernel_config_t & _config )
     {
         // A kernel initialized again works, and the C++ destructor of an object
@@ -3032,6 +3219,13 @@ int main()
     config.debug = false;
     config.install_signals = false;
     config.no_site = true;
+    PYBIND_CONTRACT_ASSERT( config.enable_meta == false );
+#if defined(PYBIND_BACKEND_PYTHON)
+    const char * const ignoredDebugFlags[] = {"_DEVELOPMENT"};
+    config.debug_flag_names = ignoredDebugFlags;
+    config.debug_flag_count = 1;
+    config.enable_meta = true;
+#endif
 #if defined(PYBIND_BACKEND_TINYPY) && defined(TINYPY_CYCLE_DIAGNOSTICS)
     config.cycle_diagnostics = true;
 #endif
@@ -3671,6 +3865,8 @@ int main()
 #if defined(PYBIND_BACKEND_TINYPY)
     size_t reinitializedAllocations = allocator.allocations();
     PYBIND_CONTRACT_ASSERT( reinitializedAllocations == 0 );
+    detail::check_debug_flags( &allocator );
+    detail::check_meta_templates( &allocator );
 #endif
     return 0;
 }

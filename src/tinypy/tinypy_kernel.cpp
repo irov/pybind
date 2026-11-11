@@ -488,8 +488,10 @@ namespace pybind
     tinypy_kernel::tinypy_kernel()
         : m_allocator( nullptr )
         , m_optimize_level( 0 )
+        , m_compile_feature_flags( 0 )
         , m_cycleDiagnostics( false )
         , m_vm( nullptr )
+        , m_build_profile( nullptr )
         , m_current_module( nullptr )
         , m_sys( nullptr )
         , m_observer( nullptr )
@@ -692,10 +694,62 @@ namespace pybind
             _diagnostic->message_size );
     }
     //////////////////////////////////////////////////////////////////////////
+    bool tinypy_kernel::initialize_build_profile_( const tinypy_allocator_t & _allocator, const kernel_config_t & _config )
+    {
+        if( _config.debug_flag_count == 0 )
+        {
+            return true;
+        }
+
+        if( _config.debug_flag_names == nullptr )
+        {
+            return false;
+        }
+
+        tinypy_build_profile_limits_t limits;
+        tinypy_build_profile_limits_init( &limits );
+
+        if( _config.debug_flag_count >= limits.max_constants )
+        {
+            return false;
+        }
+
+        tinypy_build_constant_t * constants = static_cast<tinypy_build_constant_t *>(m_allocator->calloc( _config.debug_flag_count, sizeof( tinypy_build_constant_t ) ));
+
+        if( constants == nullptr )
+        {
+            return false;
+        }
+
+        for( size_t index = 0; index != _config.debug_flag_count; ++index )
+        {
+            const char * name = _config.debug_flag_names[index];
+
+            if( name == nullptr )
+            {
+                m_allocator->free( constants );
+
+                return false;
+            }
+
+            constants[index].abi_version = TINYPY_COMPILER_ABI_VERSION;
+            constants[index].struct_size = sizeof( constants[index] );
+            constants[index].name = name;
+            constants[index].name_size = std::strlen( name );
+            tinypy_build_value_init( &constants[index].value, TINYPY_BUILD_VALUE_DEBUG_FLAG );
+        }
+
+        tinypy_build_profile_result_e result = tinypy_build_profile_create( &_allocator, m_optimize_level, constants, _config.debug_flag_count, &limits, &m_build_profile, nullptr );
+        m_allocator->free( constants );
+
+        return result == TINYPY_BUILD_PROFILE_OK;
+    }
+    //////////////////////////////////////////////////////////////////////////
     bool tinypy_kernel::initialize( allocator_interface * _allocator, const kernel_config_t & _config )
     {
         m_allocator = _allocator;
         m_optimize_level = _config.optimize_level;
+        m_compile_feature_flags = _config.enable_meta == true ? static_cast<uint32_t>(TINYPY_COMPILE_FEATURE_META) : 0U;
 
 #if defined(TINYPY_CYCLE_DIAGNOSTICS)
         m_cycleDiagnostics = _config.cycle_diagnostics;
@@ -708,6 +762,16 @@ namespace pybind
         allocator.allocate = &detail::allocator_allocate;
         allocator.reallocate = &detail::allocator_reallocate;
         allocator.deallocate = &detail::allocator_deallocate;
+
+        if( this->initialize_build_profile_( allocator, _config ) == false )
+        {
+            return false;
+        }
+
+        if( m_build_profile != nullptr )
+        {
+            m_compile_feature_flags |= TINYPY_COMPILE_FEATURE_PREPROCESSOR;
+        }
 
         tinypy_vm_config_t config{};
         config.abi_version = TINYPY_ABI_VERSION;
@@ -727,6 +791,12 @@ namespace pybind
 
         if( m_vm == nullptr )
         {
+            if( m_build_profile != nullptr )
+            {
+                tinypy_build_profile_destroy( m_build_profile );
+                m_build_profile = nullptr;
+            }
+
             return false;
         }
 
@@ -840,6 +910,12 @@ namespace pybind
         // type casts outlive the VM, which releases their types.
         tinypy_vm_destroy( m_vm );
         m_vm = nullptr;
+
+        if( m_build_profile != nullptr )
+        {
+            tinypy_build_profile_destroy( m_build_profile );
+            m_build_profile = nullptr;
+        }
 
         for( class_type_scope_interface_ptr & scope : m_scopes )
         {
@@ -1568,6 +1644,17 @@ namespace pybind
 
             this->set_error( error_type_e::Value, message );
             this->report_error_( nullptr );
+
+            return nullptr;
+        }
+
+        tinypy_error_t * compileError = nullptr;
+        tinypy_bool_t attached = tinypy_code_set_compile_options( code, m_compile_feature_flags, m_optimize_level, m_build_profile, &compileError );
+
+        if( attached == TINYPY_FALSE )
+        {
+            tinypy_release( code );
+            this->report_error_( compileError );
 
             return nullptr;
         }
@@ -4300,6 +4387,9 @@ namespace pybind
     {
         tinypy_compile_options_init( _options, _mode );
         _options->optimize_level = m_optimize_level;
+
+        _options->feature_flags = m_compile_feature_flags;
+        _options->build_profile = m_build_profile;
 
         // As Py_CompileString and PyRun_String, a source is a string, whose
         // bytes need no PEP 263 encoding declaration, rather than a file, and

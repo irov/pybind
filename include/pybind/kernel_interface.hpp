@@ -29,6 +29,14 @@ namespace pybind
         uint64_t feature_flags = 0;
         int32_t optimize_level = 0;
         bool cycle_diagnostics = false;
+        // TinyPy source compiler markers. Inputs are copied by initialize().
+        // Optimize 0 keeps runtime flags; optimize 1/2 removes their entire if.
+        // The CPython backend ignores these markers.
+        const char * const * debug_flag_names = nullptr;
+        size_t debug_flag_count = 0;
+        // Enable TinyPy metatemplates, independently of debug flag registration.
+        // The CPython backend ignores this setting.
+        bool enable_meta = false;
     };
 
     typedef intrusive_ptr<class type_cast> type_cast_ptr;
