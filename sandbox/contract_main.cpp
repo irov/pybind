@@ -2972,7 +2972,7 @@ regression5_reported_ok = 'regression5 generator' in regression5_text and 'regre
             "    @meta.emit\n"
             "    def generated_meta():\n"
             "        return 42\n"
-            "meta.expand(Template)\n"
+            "@meta.expand(Template)\n"
             "meta_value = generated_meta()\n";
         std::string source = templateSource;
         source += "exec meta_source\nexec compile(meta_source, '<dynamic>', 'exec', 0, True)\n"

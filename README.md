@@ -38,9 +38,12 @@ serialized bytecode is unchanged: rebuild it with the registered flags to
 remove its static debug blocks.
 
 Set `enable_meta` to enable TinyPy metatemplates (`@meta.template`,
-`@meta.emit`, and `meta.expand`) for source and dynamic compilation, including
-dynamic compilation from marshal-loaded code. This setting defaults to
-`false` and works independently of debug flag registration.
+`@meta.emit`, and `@meta.expand(...)`) for source and dynamic compilation,
+including dynamic compilation from marshal-loaded code. This setting defaults
+to `false` and works independently of debug flag registration. Generation
+operations use the explicit `@meta` prefix and require no import. They are
+expanded before runtime decorators are applied; the ordinary name `meta`
+remains available to user code.
 
 The CPython backend ignores `debug_flag_names`, `debug_flag_count`, and `enable_meta`; its
 existing `optimize_level` behavior is unchanged.
