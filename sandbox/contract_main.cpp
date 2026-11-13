@@ -140,18 +140,30 @@ namespace detail
     public:
         void * malloc( size_t _size ) override
         {
+            if( this->fail_allocation_() == true )
+            {
+                return nullptr;
+            }
             ++m_allocations;
             return std::malloc( _size );
         }
 
         void * calloc( size_t _count, size_t _size ) override
         {
+            if( this->fail_allocation_() == true )
+            {
+                return nullptr;
+            }
             ++m_allocations;
             return std::calloc( _count, _size );
         }
 
         void * realloc( void * _memory, size_t _size ) override
         {
+            if( this->fail_allocation_() == true )
+            {
+                return nullptr;
+            }
             if( _memory == nullptr ) ++m_allocations;
             return std::realloc( _memory, _size );
         }
@@ -170,8 +182,29 @@ namespace detail
             return m_allocations;
         }
 
+        void fail_after( size_t _count )
+        {
+            m_failAfter = _count;
+        }
+
     private:
+        bool fail_allocation_()
+        {
+            if( m_failAfter == SIZE_MAX )
+            {
+                return false;
+            }
+            if( m_failAfter != 0 )
+            {
+                --m_failAfter;
+                return false;
+            }
+            m_failAfter = SIZE_MAX;
+            return true;
+        }
+
         size_t m_allocations = 0;
+        size_t m_failAfter = SIZE_MAX;
     };
 
     class add_adapter
@@ -2964,6 +2997,136 @@ regression5_reported_ok = 'regression5 generator' in regression5_text and 'regre
     }
 
 #if defined(PYBIND_BACKEND_TINYPY)
+    static void check_preprocessor_configuration( test_allocator * _allocator )
+    {
+        const char * guardSource = R"PY(if __debug__ is True:
+    debug_only()
+else:
+    release_only()
+)PY";
+        const char * program = R"PY(events = []
+class Truth(object):
+    def __nonzero__(self):
+        events.append('truth')
+        return True
+def probe():
+    events.append('probe')
+    return Truth()
+if __debug__ is True:
+    events.append('debug')
+else:
+    events.append('release')
+if probe() and __debug__:
+    events.append('then')
+else:
+    events.append('else')
+if not __debug__:
+    events.append('notdebug')
+dynamic_names = compile(guard_source, '<dynamic>', 'exec', 0, True).co_names
+def nested():
+    return compile(guard_source, '<nested>', 'exec', 0, True).co_names
+nested_names = nested()
+exec 'exec_names = compile(guard_source, "<exec>", "exec", 0, True).co_names'
+registered_value = REGISTERED
+dynamic_value = eval('REGISTERED')
+def nested_value():
+    return eval('REGISTERED')
+nested_registered = nested_value()
+)PY";
+        const char * metaSource = "@meta.template\ndef Template():\n    @meta.emit\n    def generated():\n        return 7\n\n@meta.expand(Template)\nmeta_result = generated()\n";
+        for( int32_t optimize = 0; optimize != 3; ++optimize )
+        {
+            for( int32_t enabled = 0; enabled != 2; ++enabled )
+            {
+                for( int32_t meta = 0; meta != 2; ++meta )
+                {
+                    pybind::kernel_config_t config;
+                    PYBIND_CONTRACT_ASSERT( config.enable_preprocessor == true );
+                    config.optimize_level = optimize;
+                    if( enabled == 0 )
+                    {
+                        config.enable_preprocessor = false;
+                    }
+                    PYBIND_CONTRACT_ASSERT( config.enable_meta == true );
+                    if( meta == 0 )
+                    {
+                        config.enable_meta = false;
+                    }
+                    pybind::kernel_interface * kernel = pybind::initialize( _allocator, config );
+                    PYBIND_CONTRACT_ASSERT( kernel != nullptr );
+                    if( meta == 0 )
+                    {
+                        PYBIND_CONTRACT_ASSERT( kernel->compile_string( metaSource, "meta_disabled.py" ) == nullptr );
+                        tinypy_vm_clear_error( tinypy_value_vm( reinterpret_cast<tinypy_value_t *>(kernel->get_false()) ) );
+                    }
+                    PyObject * module = kernel->module_init( "preprocessor_config" );
+                    kernel->incref( module );
+                    kernel->set_current_module( module );
+                    PyObject * dict = kernel->module_dict( module );
+                    PyObject * guard = kernel->compile_string( guardSource, "guard.py" );
+                    PYBIND_CONTRACT_ASSERT( guard != nullptr );
+                    PyObject * names = kernel->get_attrstring( guard, "co_names" );
+                    PYBIND_CONTRACT_ASSERT( names != nullptr && kernel->dict_setstring( dict, "guard_names", names ) == true );
+                    kernel->decref( names );
+                    kernel->decref( guard );
+                    PyObject * text = kernel->ptr_string( guardSource );
+                    PYBIND_CONTRACT_ASSERT( kernel->dict_setstring( dict, "guard_source", text ) == true );
+                    kernel->decref( text );
+                    PYBIND_CONTRACT_ASSERT( kernel->dict_setstring( dict, "REGISTERED", kernel->get_true() ) == true );
+                    const char * namesExpected = enabled == 0 ? "'debug_only' in guard_names and 'release_only' in guard_names" : optimize == 0 ? "'debug_only' in guard_names and 'release_only' not in guard_names" : "'debug_only' not in guard_names and 'release_only' in guard_names";
+                    const char * eventsExpected = optimize == 0 ? "events == ['debug', 'probe', 'truth', 'then']" : "events == ['release', 'probe', 'truth', 'else', 'notdebug']";
+                    std::string source = program;
+                    if( meta != 0 )
+                    {
+                        source += metaSource;
+                    }
+                    for( int32_t registered = 0; registered != 2; ++registered )
+                    {
+                        if( registered != 0 )
+                        {
+                            PYBIND_CONTRACT_ASSERT( kernel->set_compile_constant( "REGISTERED", kernel->get_false() ) == true );
+                        }
+                        PyObject * code = kernel->compile_string( source.c_str(), "preprocessor_config.py" );
+                        PYBIND_CONTRACT_ASSERT( code != nullptr );
+                        size_t size;
+                        tinypy_value_t * value = reinterpret_cast<tinypy_value_t *>(code);
+                        PYBIND_CONTRACT_ASSERT( tinypy_marshal_dump_code_v2( value, nullptr, 0, &size, nullptr, nullptr ) == TINYPY_MARSHAL_OK );
+                        std::vector<uint8_t> bytes( size );
+                        PYBIND_CONTRACT_ASSERT( tinypy_marshal_dump_code_v2( value, bytes.data(), size, &size, nullptr, nullptr ) == TINYPY_MARSHAL_OK );
+                        PyObject * loaded = kernel->marshal_get_object( bytes.data(), bytes.size() );
+                        PYBIND_CONTRACT_ASSERT( loaded != nullptr );
+                        const char * valuesExpected = enabled != 0 && registered != 0 ? "registered_value is False and dynamic_value is False and nested_registered is False" : "registered_value is True and dynamic_value is True and nested_registered is True";
+                        for( int32_t route = 0; route != 3; ++route )
+                        {
+                            PyObject * result = route == 0 ? kernel->exec_source( source.c_str(), "preprocessor_config.py", dict, dict ) : kernel->module_execcode( "preprocessor_config", route == 1 ? code : loaded );
+                            PYBIND_CONTRACT_ASSERT( result != nullptr );
+                            kernel->decref( result );
+                            for( const char * expression : {namesExpected, eventsExpected, valuesExpected, "dynamic_names == guard_names and nested_names == guard_names and exec_names == guard_names"} )
+                            {
+                                PyObject * matches = kernel->eval_string( expression, dict, dict );
+                                PYBIND_CONTRACT_ASSERT( matches != nullptr && kernel->is_true( matches ) == true );
+                                kernel->decref( matches );
+                            }
+                            if( meta != 0 )
+                            {
+                                PyObject * matches = kernel->eval_string( "meta_result == 7", dict, dict );
+                                PYBIND_CONTRACT_ASSERT( matches != nullptr && kernel->is_true( matches ) == true );
+                                kernel->decref( matches );
+                            }
+                        }
+                        kernel->decref( loaded );
+                        kernel->decref( code );
+                    }
+                    kernel->set_current_module( nullptr );
+                    kernel->module_fini( module );
+                    kernel->decref( module );
+                    kernel->destroy();
+                    PYBIND_CONTRACT_ASSERT( _allocator->allocations() == 0 );
+                }
+            }
+        }
+    }
+
     static void check_meta_templates( test_allocator * _allocator )
     {
         const char * templateSource =
@@ -2981,16 +3144,19 @@ regression5_reported_ok = 'regression5 generator' in regression5_text and 'regre
 
         for( int32_t optimize = 0; optimize != 3; ++optimize )
         {
-            for( size_t flagCount = 0; flagCount != 2; ++flagCount )
+            for( size_t definitionCount = 0; definitionCount != 2; ++definitionCount )
             {
-                const char * const names[] = {"_DEVELOPMENT"};
                 pybind::kernel_config_t config;
                 config.optimize_level = optimize;
-                config.enable_meta = true;
-                config.debug_flag_names = names;
-                config.debug_flag_count = flagCount;
                 pybind::kernel_interface * kernel = pybind::initialize( _allocator, config );
                 PYBIND_CONTRACT_ASSERT( kernel != nullptr );
+
+                if( definitionCount != 0 )
+                {
+                    PyObject * version = kernel->ptr_int32( 3 );
+                    PYBIND_CONTRACT_ASSERT( kernel->set_compile_constant( "API_VERSION", version ) == true );
+                    kernel->decref( version );
+                }
 
                 PyObject * module = kernel->module_init( "meta_templates" );
                 kernel->incref( module );
@@ -3039,7 +3205,7 @@ regression5_reported_ok = 'regression5 generator' in regression5_text and 'regre
         }
     }
 
-    static void check_debug_flags( test_allocator * _allocator )
+    static void check_compile_constants( test_allocator * _allocator )
     {
         const char * source =
             "events = []\n"
@@ -3051,96 +3217,222 @@ regression5_reported_ok = 'regression5 generator' in regression5_text and 'regre
             "exec 'if _DEVELOPMENT:\\n    events.append(8)\\nelse:\\n    events.append(9)\\n'\n"
             "exec compile('if _DEVELOPMENT:\\n    events.append(10)\\nelse:\\n    events.append(11)\\n', '<dynamic>', 'exec', 0, True)\n"
             "def nested():\n    exec 'if _DEVELOPMENT:\\n    events.append(12)\\nelse:\\n    events.append(13)\\n'\n"
-            "nested()\n";
+            "nested()\n"
+            "typed_ok = (type(_DEVELOPMENT) is bool and type(BUILD_INT) is int and BUILD_INT == 42\n"
+            "    and type(BUILD_REAL) is float and BUILD_REAL == 0.5\n"
+            "    and type(BUILD_TEXT) is str and BUILD_TEXT == 'stable'\n"
+            "    and type(BUILD_UNICODE) is unicode and BUILD_UNICODE == u'\\u041f\\u0440'\n"
+            "    and type(BUILD_LONG) is long and BUILD_LONG == 123456789012345678901234567890L\n"
+            "    and BUILD_NONE is None and type(BUILD_ZERO) is int and BUILD_ZERO is not False\n"
+            "    and type(BUILD_EMPTY) is str and BUILD_EMPTY == '')\n"
+            "dynamic_values = eval('(BUILD_INT, BUILD_REAL, BUILD_TEXT, BUILD_UNICODE, BUILD_EMPTY, BUILD_ZERO, BUILD_NONE)')\n"
+            "dynamic_long = eval(compile('BUILD_LONG', '<dynamic>', 'eval', 0, True))\n"
+            "def nested_constants():\n    return eval('(BUILD_TEXT, BUILD_EMPTY)')\n"
+            "nested_values = nested_constants()\n"
+            "loaded = []\n"
+            "class Manager(object):\n"
+            "    @staticmethod\n    def loadParams(Database, Param):\n        loaded.append(Database)\n"
+            "for Development in (False, None, True, 0):\n"
+            "    if Development is _DEVELOPMENT or Development is None:\n"
+            "        Manager.loadParams(Development, None)\n";
+        const char * typedExpected =
+            "typed_ok and dynamic_values == (42, 0.5, 'stable', u'\\u041f\\u0440', '', 0, None)"
+            " and type(dynamic_long) is long and dynamic_long == 123456789012345678901234567890L"
+            " and nested_values == ('stable', '')";
 
         for( int32_t optimize = 0; optimize != 3; ++optimize )
         {
-            char name[] = "_DEVELOPMENT";
-            const char * names[] = {name};
-            pybind::kernel_config_t config;
-            config.optimize_level = optimize;
-            config.debug_flag_names = names;
-            config.debug_flag_count = 1;
-            pybind::kernel_interface * kernel = pybind::initialize( _allocator, config );
-            PYBIND_CONTRACT_ASSERT( kernel != nullptr );
-            name[1] = 'X';
-
-            PyObject * module = kernel->module_init( "debug_flags" );
-            kernel->incref( module );
-            kernel->set_current_module( module );
-            PyObject * dict = kernel->module_dict( module );
-            PyObject * builtins = kernel->get_builtins();
-            PyObject * builtinsDict = kernel->module_dict( builtins );
-
-            PyObject * guard = kernel->code_compile_file( "if _DEVELOPMENT:\n    debug_only()\nelse:\n    else_only()\n", "guard.py" );
-            PYBIND_CONTRACT_ASSERT( guard != nullptr );
-            PyObject * guardNames = kernel->get_attrstring( guard, "co_names" );
-            PYBIND_CONTRACT_ASSERT( (kernel->tuple_size( guardNames ) == 0) == (optimize != 0) );
-            kernel->decref( guardNames );
-            kernel->decref( guard );
-
-            PyObject * code = kernel->compile_string( source, "debug_flags.py" );
-            PYBIND_CONTRACT_ASSERT( code != nullptr );
-            size_t size;
-            tinypy_value_t * value = reinterpret_cast<tinypy_value_t *>(code);
-            PYBIND_CONTRACT_ASSERT( tinypy_marshal_dump_code_v2( value, nullptr, 0, &size, nullptr, nullptr ) == TINYPY_MARSHAL_OK );
-            std::vector<uint8_t> bytes( size );
-            PYBIND_CONTRACT_ASSERT( tinypy_marshal_dump_code_v2( value, bytes.data(), size, &size, nullptr, nullptr ) == TINYPY_MARSHAL_OK );
-            PyObject * loadedCode = kernel->marshal_get_object( bytes.data(), bytes.size() );
-            PYBIND_CONTRACT_ASSERT( loadedCode != nullptr );
-
-            for( int32_t enabled = 0; enabled != 2; ++enabled )
+            for( int32_t constantValue = 0; constantValue != 2; ++constantValue )
             {
-                PyObject * flag = kernel->ptr_bool( enabled != 0 );
-                PYBIND_CONTRACT_ASSERT( kernel->dict_setstring( builtinsDict, "_DEVELOPMENT", flag ) == true );
-                kernel->decref( flag );
-                const char * expected = optimize != 0 ? "events == [7]" : enabled != 0 ? "events == [1, 4, 5, 6, 7, 8, 10, 12]" : "events == [2, 3, 5, 7, 9, 11, 13]";
+                pybind::kernel_config_t config;
+                config.optimize_level = optimize;
+                pybind::kernel_interface * kernel = pybind::initialize( _allocator, config );
+                PYBIND_CONTRACT_ASSERT( kernel != nullptr );
+                PYBIND_CONTRACT_ASSERT( kernel->set_compile_constant( "_DEVELOPMENT", constantValue == 0 ? kernel->get_false() : kernel->get_true() ) == true );
 
-                for( int32_t path = 0; path != 5; ++path )
+                PyObject * module = kernel->module_init( "build_definitions" );
+                kernel->incref( module );
+                kernel->set_current_module( module );
+                PyObject * dict = kernel->module_dict( module );
+                PyObject * builtins = kernel->get_builtins();
+                PyObject * builtinsDict = kernel->module_dict( builtins );
+
+                const char * literals[][2] = {
+                    {"BUILD_INT", "42"}, {"BUILD_REAL", "0.5"}, {"BUILD_TEXT", "'stable'"},
+                    {"BUILD_UNICODE", "u'\\u041f\\u0440'"}, {"BUILD_LONG", "123456789012345678901234567890L"},
+                    {"BUILD_NONE", "None"}, {"BUILD_ZERO", "0"}, {"BUILD_EMPTY", "''"}
+                };
+
+                for( const auto & literal : literals )
                 {
-                    PyObject * result;
-                    switch( path )
+                    PyObject * object = kernel->eval_string( literal[1], dict, dict );
+                    PYBIND_CONTRACT_ASSERT( object != nullptr );
+                    char name[64];
+                    std::strcpy( name, literal[0] );
+                    PYBIND_CONTRACT_ASSERT( kernel->set_compile_constant( name, object ) == true );
+                    std::memset( name, 'X', std::strlen( name ) );
+                    kernel->decref( object );
+                }
+
+                PyObject * guard = kernel->code_compile_file( "if _DEVELOPMENT:\n    debug_only()\nelse:\n    else_only()\n", "guard.py" );
+                PYBIND_CONTRACT_ASSERT( guard != nullptr );
+                PyObject * guardNames = kernel->get_attrstring( guard, "co_names" );
+                PYBIND_CONTRACT_ASSERT( kernel->tuple_size( guardNames ) == 1 );
+                kernel->decref( guardNames );
+                kernel->decref( guard );
+
+                PyObject * code = kernel->compile_string( source, "build_definitions.py" );
+                PYBIND_CONTRACT_ASSERT( code != nullptr );
+                size_t size;
+                tinypy_value_t * value = reinterpret_cast<tinypy_value_t *>(code);
+                PYBIND_CONTRACT_ASSERT( tinypy_marshal_dump_code_v2( value, nullptr, 0, &size, nullptr, nullptr ) == TINYPY_MARSHAL_OK );
+                std::vector<uint8_t> bytes( size );
+                PYBIND_CONTRACT_ASSERT( tinypy_marshal_dump_code_v2( value, bytes.data(), size, &size, nullptr, nullptr ) == TINYPY_MARSHAL_OK );
+                PyObject * loadedCode = kernel->marshal_get_object( bytes.data(), bytes.size() );
+                PYBIND_CONTRACT_ASSERT( loadedCode != nullptr );
+
+                const char * expected = constantValue == 0 ? "events == [2, 3, 5, 7, 9, 11, 13]" : optimize == 0 ? "events == [1, 4, 5, 6, 7, 8, 10, 12]" : "events == [1, 4, 5, 7, 8, 10, 12]";
+                const char * loadedExpected = constantValue == 0 ? "loaded == [False, None]" : "loaded == [None, True]";
+
+                for( int32_t runtimeValue = 0; runtimeValue != 2; ++runtimeValue )
+                {
+                    PyObject * flag = kernel->ptr_bool( runtimeValue != 0 );
+                    PYBIND_CONTRACT_ASSERT( kernel->dict_setstring( builtinsDict, "_DEVELOPMENT", flag ) == true );
+                    kernel->decref( flag );
+
+                    for( int32_t path = 0; path != 5; ++path )
                     {
-                    case 0: result = kernel->exec_file( source, dict, dict ); break;
-                    case 1: result = kernel->exec_source( source, "debug_flags.py", dict, dict ); break;
-                    case 2: result = kernel->module_reload_source( module, source, "debug_flags.py" ); break;
-                    case 3: result = kernel->module_execcode( "debug_flags", code ); break;
-                    default: result = kernel->module_execcode( "debug_flags", loadedCode ); break;
+                        PyObject * result;
+                        switch( path )
+                        {
+                        case 0: result = kernel->exec_file( source, dict, dict ); break;
+                        case 1: result = kernel->exec_source( source, "build_definitions.py", dict, dict ); break;
+                        case 2: result = kernel->module_reload_source( module, source, "build_definitions.py" ); break;
+                        case 3: result = kernel->module_execcode( "build_definitions", code ); break;
+                        default: result = kernel->module_execcode( "build_definitions", loadedCode ); break;
+                        }
+                        PYBIND_CONTRACT_ASSERT( result != nullptr );
+                        kernel->decref( result );
+
+                        for( const char * expression : {expected, typedExpected, loadedExpected} )
+                        {
+                            PyObject * matches = kernel->eval_string( expression, dict, dict );
+                            PYBIND_CONTRACT_ASSERT( matches != nullptr && kernel->is_true( matches ) == true );
+                            kernel->decref( matches );
+                        }
                     }
+                }
+
+                PyObject * replacement = kernel->ptr_int32( 99 );
+                PYBIND_CONTRACT_ASSERT( kernel->set_compile_constant( "BUILD_INT", replacement ) == true );
+                kernel->decref( replacement );
+
+                // Source and already loaded code retain the old snapshot,
+                // including dynamic compilation from nested functions.
+                for( PyObject * snapshot : {code, loadedCode} )
+                {
+                    PyObject * result = kernel->module_execcode( "build_definitions", snapshot );
                     PYBIND_CONTRACT_ASSERT( result != nullptr );
                     kernel->decref( result );
-                    PyObject * matches = kernel->eval_string( expected, dict, dict );
+                    PyObject * matches = kernel->eval_string( typedExpected, dict, dict );
                     PYBIND_CONTRACT_ASSERT( matches != nullptr && kernel->is_true( matches ) == true );
                     kernel->decref( matches );
                 }
+
+                // Loading the same bytecode again attaches the current profile;
+                // static constants remain 42, dynamic compilation sees 99.
+                PyObject * reloaded = kernel->marshal_get_object( bytes.data(), bytes.size() );
+                PYBIND_CONTRACT_ASSERT( reloaded != nullptr );
+                PyObject * result = kernel->module_execcode( "build_definitions", reloaded );
+                PYBIND_CONTRACT_ASSERT( result != nullptr );
+                kernel->decref( result );
+                kernel->decref( reloaded );
+                PyObject * matches = kernel->eval_string( "typed_ok and dynamic_values[0] == 99 and BUILD_INT == 99", dict, dict );
+                PYBIND_CONTRACT_ASSERT( matches != nullptr && kernel->is_true( matches ) == true );
+                kernel->decref( matches );
+
+                const char * invalidNames[] = {"", "not.an.identifier", "2FLAG", "__debug__", "None", "True", "False", "for"};
+
+                for( const char * name : invalidNames )
+                {
+                    PYBIND_CONTRACT_ASSERT( kernel->set_compile_constant( name, kernel->get_false() ) == false );
+                }
+
+                PYBIND_CONTRACT_ASSERT( kernel->set_compile_constant( nullptr, kernel->get_false() ) == false );
+                PYBIND_CONTRACT_ASSERT( kernel->set_compile_constant( "BUILD_INT", nullptr ) == false );
+
+                const char * unsupported[] = {
+                    "()", "(1,)", "(1, (2,))", "[]", "{}", "{1}", "frozenset([1])", "1j", "Ellipsis", "object()", "lambda: False", "len", "int",
+                    "type('Custom', (object,), {'__nonzero__': lambda self: 1/0})()",
+                    "type('I', (int,), {'__nonzero__': lambda self: 1/0})(1)",
+                    "type('L', (long,), {})(1)", "type('F', (float,), {})(1)",
+                    "type('S', (str,), {})('s')", "type('U', (unicode,), {})(u'u')"
+                };
+
+                for( const char * expression : unsupported )
+                {
+                    PyObject * object = kernel->eval_string( expression, dict, dict );
+                    PYBIND_CONTRACT_ASSERT( object != nullptr );
+                    PYBIND_CONTRACT_ASSERT( kernel->set_compile_constant( "BUILD_INT", object ) == false );
+                    PYBIND_CONTRACT_ASSERT( tinypy_vm_has_error( tinypy_value_vm( reinterpret_cast<tinypy_value_t *>(object) ) ) == 0 );
+                    kernel->decref( object );
+                }
+
+                tinypy_allocator_t foreignAllocator{};
+                foreignAllocator.abi_version = TINYPY_ABI_VERSION;
+                foreignAllocator.struct_size = sizeof( foreignAllocator );
+                foreignAllocator.user_data = _allocator;
+                foreignAllocator.allocate = []( void * _user, size_t _size, size_t _alignment ) -> void *
+                {
+                    (void)_alignment;
+                    return static_cast<test_allocator *>(_user)->malloc( _size );
+                };
+                foreignAllocator.reallocate = []( void * _user, void * _memory, size_t _oldSize, size_t _size, size_t _alignment ) -> void *
+                {
+                    (void)_oldSize;
+                    (void)_alignment;
+                    return static_cast<test_allocator *>(_user)->realloc( _memory, _size );
+                };
+                foreignAllocator.deallocate = []( void * _user, void * _memory, size_t _size, size_t _alignment )
+                {
+                    (void)_size;
+                    (void)_alignment;
+                    static_cast<test_allocator *>(_user)->free( _memory );
+                };
+                tinypy_vm_config_t foreignConfig{};
+                foreignConfig.abi_version = TINYPY_ABI_VERSION;
+                foreignConfig.struct_size = sizeof( foreignConfig );
+                foreignConfig.allocator = &foreignAllocator;
+                tinypy_vm_t * foreignVm = tinypy_vm_create( &foreignConfig );
+                PYBIND_CONTRACT_ASSERT( foreignVm != nullptr );
+                tinypy_value_t * foreign = tinypy_bool_from_i32( foreignVm, 0 );
+                PYBIND_CONTRACT_ASSERT( kernel->set_compile_constant( "BUILD_INT", reinterpret_cast<PyObject *>(foreign) ) == false );
+                tinypy_release( foreign );
+                tinypy_vm_destroy( foreignVm );
+
+                for( size_t failAfter = 0; failAfter != 4; ++failAfter )
+                {
+                    size_t allocations = _allocator->allocations();
+                    _allocator->fail_after( failAfter );
+                    PYBIND_CONTRACT_ASSERT( kernel->set_compile_constant( "BUILD_INT", kernel->get_false() ) == false );
+                    PYBIND_CONTRACT_ASSERT( _allocator->allocations() == allocations );
+                }
+
+                matches = kernel->eval_string( "BUILD_INT == 99 and BUILD_TEXT == 'stable'", dict, dict );
+                PYBIND_CONTRACT_ASSERT( matches != nullptr && kernel->is_true( matches ) == true );
+                kernel->decref( matches );
+
+                kernel->decref( loadedCode );
+                kernel->decref( code );
+                kernel->set_current_module( nullptr );
+                kernel->module_fini( module );
+                kernel->decref( module );
+                kernel->destroy();
+                PYBIND_CONTRACT_ASSERT( _allocator->allocations() == 0 );
             }
-
-            kernel->decref( loadedCode );
-            kernel->decref( code );
-            kernel->set_current_module( nullptr );
-            kernel->module_fini( module );
-            kernel->decref( module );
-            kernel->destroy();
-            PYBIND_CONTRACT_ASSERT( _allocator->allocations() == 0 );
         }
-
-        const char * invalidNames[] = {"not.an.identifier", "_DEVELOPMENT", "_DEVELOPMENT"};
-        pybind::kernel_config_t invalid;
-        invalid.debug_flag_names = invalidNames;
-        invalid.debug_flag_count = 1;
-        PYBIND_CONTRACT_ASSERT( pybind::initialize( _allocator, invalid ) == nullptr );
-        invalid.debug_flag_names = &invalidNames[1];
-        invalid.debug_flag_count = 2;
-        PYBIND_CONTRACT_ASSERT( pybind::initialize( _allocator, invalid ) == nullptr );
-        invalid.debug_flag_names = nullptr;
-        PYBIND_CONTRACT_ASSERT( pybind::initialize( _allocator, invalid ) == nullptr );
-        invalid.debug_flag_names = &invalidNames[1];
-        invalid.debug_flag_count = 1;
-        invalid.max_heap_bytes = 1;
-        PYBIND_CONTRACT_ASSERT( pybind::initialize( _allocator, invalid ) == nullptr );
-        PYBIND_CONTRACT_ASSERT( pybind::get_kernel() == nullptr );
-        PYBIND_CONTRACT_ASSERT( _allocator->allocations() == 0 );
     }
+
 #endif
 
     static void check_kernel_reinitialize( pybind::allocator_interface * _allocator, const pybind::kernel_config_t & _config )
@@ -3219,11 +3511,10 @@ int main()
     config.debug = false;
     config.install_signals = false;
     config.no_site = true;
-    PYBIND_CONTRACT_ASSERT( config.enable_meta == false );
+    PYBIND_CONTRACT_ASSERT( config.enable_meta == true );
+    PYBIND_CONTRACT_ASSERT( config.enable_preprocessor == true );
 #if defined(PYBIND_BACKEND_PYTHON)
-    const char * const ignoredDebugFlags[] = {"_DEVELOPMENT"};
-    config.debug_flag_names = ignoredDebugFlags;
-    config.debug_flag_count = 1;
+    config.enable_preprocessor = false;
     config.enable_meta = true;
 #endif
 #if defined(PYBIND_BACKEND_TINYPY) && defined(TINYPY_CYCLE_DIAGNOSTICS)
@@ -3231,6 +3522,9 @@ int main()
 #endif
     pybind::kernel_interface * kernel = pybind::initialize( &allocator, config );
     PYBIND_CONTRACT_ASSERT( kernel != nullptr );
+#if defined(PYBIND_BACKEND_PYTHON)
+    PYBIND_CONTRACT_ASSERT( kernel->set_compile_constant( "API_VERSION", kernel->get_false() ) == false );
+#endif
 #if defined(PYBIND_BACKEND_TINYPY) && defined(TINYPY_CYCLE_DIAGNOSTICS)
     PYBIND_CONTRACT_ASSERT( kernel->is_cycle_diagnostics_enabled() == true );
 #else
@@ -3865,7 +4159,8 @@ int main()
 #if defined(PYBIND_BACKEND_TINYPY)
     size_t reinitializedAllocations = allocator.allocations();
     PYBIND_CONTRACT_ASSERT( reinitializedAllocations == 0 );
-    detail::check_debug_flags( &allocator );
+    detail::check_preprocessor_configuration( &allocator );
+    detail::check_compile_constants( &allocator );
     detail::check_meta_templates( &allocator );
 #endif
     return 0;

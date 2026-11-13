@@ -29,14 +29,15 @@ namespace pybind
         uint64_t feature_flags = 0;
         int32_t optimize_level = 0;
         bool cycle_diagnostics = false;
-        // TinyPy source compiler markers. Inputs are copied by initialize().
-        // Optimize 0 keeps runtime flags; optimize 1/2 removes their entire if.
-        // The CPython backend ignores these markers.
-        const char * const * debug_flag_names = nullptr;
-        size_t debug_flag_count = 0;
-        // Enable TinyPy metatemplates, independently of debug flag registration.
+        // TinyPy preprocessing is enabled even without registered constants,
+        // so compound __debug__ conditions are simplified. Explicit false
+        // disables it, including substitution of registered compile constants.
         // The CPython backend ignores this setting.
-        bool enable_meta = false;
+        bool enable_preprocessor = true;
+        // TinyPy metatemplates are enabled by default, independently of
+        // preprocessing and compile constants. Explicit false disables them.
+        // The CPython backend ignores this setting.
+        bool enable_meta = true;
     };
 
     typedef intrusive_ptr<class type_cast> type_cast_ptr;
@@ -321,6 +322,13 @@ namespace pybind
         virtual PyObject * get_builtins() = 0;
 
         virtual void set_syspath( PyObject * _path ) = 0;
+
+        // TinyPy only: copy an exact builtin None/bool/int/long/float/str/unicode
+        // from this kernel, adding or replacing a name for future compilation.
+        // The value is borrowed; no conversion or user code runs. Invalid names,
+        // unsupported types and allocation failures return false without changes.
+        // Existing code retains its compile environment. CPython returns false.
+        virtual bool set_compile_constant( const char * _name, PyObject * _value ) = 0;
 
         virtual PyObject * code_compile_file( const void * _buf, const char * _module ) = 0;
         virtual bool code_check( PyObject * _code ) = 0;

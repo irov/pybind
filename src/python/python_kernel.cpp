@@ -1180,6 +1180,14 @@ namespace pybind
         pybind::set_syspath( _path );
     }
     //////////////////////////////////////////////////////////////////////////
+    bool python_kernel::set_compile_constant( const char * _name, PyObject * _value )
+    {
+        (void)_name;
+        (void)_value;
+
+        return false;
+    }
+    //////////////////////////////////////////////////////////////////////////
     PyObject * python_kernel::code_compile_file( const void * _buf, const char * _module )
     {
         PyObject * py_code = pybind::code_compile_file( _buf, _module );

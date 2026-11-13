@@ -125,6 +125,7 @@ namespace pybind
 
         void set_syspath( PyObject * _path ) override;
 
+        bool set_compile_constant( const char * _name, PyObject * _value ) override;
         PyObject * code_compile_file( const void * _buf, const char * _module ) override;
         bool code_check( PyObject * _code ) override;
         long marshal_magic_number() override;

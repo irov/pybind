@@ -694,62 +694,115 @@ namespace pybind
             _diagnostic->message_size );
     }
     //////////////////////////////////////////////////////////////////////////
-    bool tinypy_kernel::initialize_build_profile_( const tinypy_allocator_t & _allocator, const kernel_config_t & _config )
+    bool tinypy_kernel::set_compile_constant( const char * _name, PyObject * _value )
     {
-        if( _config.debug_flag_count == 0 )
-        {
-            return true;
-        }
+        PYBIND_TINYPY_CHECK_MAIN_THREAD();
 
-        if( _config.debug_flag_names == nullptr )
+        if( _name == nullptr )
         {
             return false;
         }
 
+        if( _value == nullptr )
+        {
+            return false;
+        }
+
+        tinypy_value_t * object = detail::value_cast( _value );
+
+        if( tinypy_value_vm( object ) != m_vm )
+        {
+            return false;
+        }
+
+        tinypy_build_value_t value;
+
+        if( tinypy_build_value_from_object( object, &value ) == 0 )
+        {
+            return false;
+        }
+
+        size_t nameSize = std::strlen( _name );
+        size_t count = m_build_profile != nullptr ? tinypy_build_profile_constant_count( m_build_profile ) : 0;
+        const tinypy_build_value_t * previousValue;
+        bool replaces = m_build_profile != nullptr && tinypy_build_profile_find( m_build_profile, _name, nameSize, &previousValue ) != 0;
+        size_t newCount = count + (replaces == true ? 0 : 1);
         tinypy_build_profile_limits_t limits;
         tinypy_build_profile_limits_init( &limits );
 
-        if( _config.debug_flag_count >= limits.max_constants )
+        if( newCount > limits.max_constants )
         {
             return false;
         }
 
-        tinypy_build_constant_t * constants = static_cast<tinypy_build_constant_t *>(m_allocator->calloc( _config.debug_flag_count, sizeof( tinypy_build_constant_t ) ));
+        tinypy_build_constant_t * constants = static_cast<tinypy_build_constant_t *>(m_allocator->calloc( newCount, sizeof( tinypy_build_constant_t ) ));
 
         if( constants == nullptr )
         {
             return false;
         }
 
-        for( size_t index = 0; index != _config.debug_flag_count; ++index )
+        size_t destination = 0;
+
+        for( size_t index = 0; index != count; ++index )
         {
-            const char * name = _config.debug_flag_names[index];
+            const char * name;
+            size_t size;
+            const tinypy_build_value_t * existing;
+            tinypy_build_profile_constant_at( m_build_profile, index, &name, &size, &existing );
 
-            if( name == nullptr )
+            if( size == nameSize && std::memcmp( name, _name, size ) == 0 )
             {
-                m_allocator->free( constants );
-
-                return false;
+                continue;
             }
 
-            constants[index].abi_version = TINYPY_COMPILER_ABI_VERSION;
-            constants[index].struct_size = sizeof( constants[index] );
-            constants[index].name = name;
-            constants[index].name_size = std::strlen( name );
-            tinypy_build_value_init( &constants[index].value, TINYPY_BUILD_VALUE_DEBUG_FLAG );
+            constants[destination].abi_version = TINYPY_COMPILER_ABI_VERSION;
+            constants[destination].struct_size = sizeof( tinypy_build_constant_t );
+            constants[destination].name = name;
+            constants[destination].name_size = size;
+            constants[destination].value = *existing;
+            ++destination;
         }
 
-        tinypy_build_profile_result_e result = tinypy_build_profile_create( &_allocator, m_optimize_level, constants, _config.debug_flag_count, &limits, &m_build_profile, nullptr );
+        constants[destination].abi_version = TINYPY_COMPILER_ABI_VERSION;
+        constants[destination].struct_size = sizeof( tinypy_build_constant_t );
+        constants[destination].name = _name;
+        constants[destination].name_size = nameSize;
+        constants[destination].value = value;
+
+        tinypy_allocator_t allocator{};
+        allocator.abi_version = TINYPY_ABI_VERSION;
+        allocator.struct_size = sizeof( allocator );
+        allocator.user_data = m_allocator;
+        allocator.allocate = &detail::allocator_allocate;
+        allocator.reallocate = &detail::allocator_reallocate;
+        allocator.deallocate = &detail::allocator_deallocate;
+        tinypy_build_profile_t * profile = nullptr;
+        tinypy_build_profile_result_e result = tinypy_build_profile_create( &allocator, constants, newCount, &limits, &profile, nullptr );
         m_allocator->free( constants );
 
-        return result == TINYPY_BUILD_PROFILE_OK;
+        if( result != TINYPY_BUILD_PROFILE_OK )
+        {
+            return false;
+        }
+
+        if( m_build_profile != nullptr )
+        {
+            tinypy_build_profile_destroy( m_build_profile );
+        }
+
+        m_build_profile = profile;
+
+        return true;
     }
     //////////////////////////////////////////////////////////////////////////
     bool tinypy_kernel::initialize( allocator_interface * _allocator, const kernel_config_t & _config )
     {
         m_allocator = _allocator;
         m_optimize_level = _config.optimize_level;
-        m_compile_feature_flags = _config.enable_meta == true ? static_cast<uint32_t>(TINYPY_COMPILE_FEATURE_META) : 0U;
+        m_compile_feature_flags = 0U;
+        m_compile_feature_flags |= _config.enable_preprocessor == true ? static_cast<uint32_t>(TINYPY_COMPILE_FEATURE_PREPROCESSOR) : 0U;
+        m_compile_feature_flags |= _config.enable_meta == true ? static_cast<uint32_t>(TINYPY_COMPILE_FEATURE_META) : 0U;
 
 #if defined(TINYPY_CYCLE_DIAGNOSTICS)
         m_cycleDiagnostics = _config.cycle_diagnostics;
@@ -762,16 +815,6 @@ namespace pybind
         allocator.allocate = &detail::allocator_allocate;
         allocator.reallocate = &detail::allocator_reallocate;
         allocator.deallocate = &detail::allocator_deallocate;
-
-        if( this->initialize_build_profile_( allocator, _config ) == false )
-        {
-            return false;
-        }
-
-        if( m_build_profile != nullptr )
-        {
-            m_compile_feature_flags |= TINYPY_COMPILE_FEATURE_PREPROCESSOR;
-        }
 
         tinypy_vm_config_t config{};
         config.abi_version = TINYPY_ABI_VERSION;
@@ -791,12 +834,6 @@ namespace pybind
 
         if( m_vm == nullptr )
         {
-            if( m_build_profile != nullptr )
-            {
-                tinypy_build_profile_destroy( m_build_profile );
-                m_build_profile = nullptr;
-            }
-
             return false;
         }
 
