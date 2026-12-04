@@ -397,6 +397,8 @@ namespace pybind
 
         virtual void incref( PyObject * _obj ) = 0;
         virtual void decref( PyObject * _obj ) = 0;
+        virtual void xincref( PyObject * _obj ) = 0;
+        virtual void xdecref( PyObject * _obj ) = 0;
         virtual uint32_t refcount( PyObject * _obj ) = 0;
 
         virtual bool is_none( PyObject * _obj ) const = 0;

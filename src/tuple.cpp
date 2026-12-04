@@ -112,7 +112,7 @@ namespace pybind
             // it is for is not made.
             if( pybind::tuple_setitem_i( _kernel, py_tuple, index, p ) == false )
             {
-                _kernel->decref( py_tuple );
+                _kernel->xdecref( py_tuple );
 
                 return pybind::make_invalid_tuple_t( _kernel );
             }
@@ -138,7 +138,7 @@ namespace pybind
             // it is for is not made.
             if( pybind::tuple_setitem_i( _kernel, py_tuple, index, p ) == false )
             {
-                _kernel->decref( py_tuple );
+                _kernel->xdecref( py_tuple );
 
                 return pybind::make_invalid_tuple_t( _kernel );
             }
@@ -150,7 +150,7 @@ namespace pybind
 
             if( pybind::tuple_setitem_i( _kernel, py_tuple, index, std::forward<detail::extract_operator_t>( a ) ) == false )
             {
-                _kernel->decref( py_tuple );
+                _kernel->xdecref( py_tuple );
 
                 return pybind::make_invalid_tuple_t( _kernel );
             }
@@ -176,7 +176,7 @@ namespace pybind
             // it is for is not made.
             if( pybind::tuple_setitem_i( _kernel, py_tuple, index, p ) == false )
             {
-                _kernel->decref( py_tuple );
+                _kernel->xdecref( py_tuple );
 
                 return pybind::make_invalid_tuple_t( _kernel );
             }
@@ -188,7 +188,7 @@ namespace pybind
 
             if( pybind::tuple_setitem_i( _kernel, py_tuple, index, std::forward<detail::extract_operator_t>( a ) ) == false )
             {
-                _kernel->decref( py_tuple );
+                _kernel->xdecref( py_tuple );
 
                 return pybind::make_invalid_tuple_t( _kernel );
             }

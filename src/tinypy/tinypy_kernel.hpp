@@ -190,6 +190,8 @@ namespace pybind
     public:
         void incref( PyObject * _obj ) override;
         void decref( PyObject * _obj ) override;
+        void xincref( PyObject * _obj ) override;
+        void xdecref( PyObject * _obj ) override;
         uint32_t refcount( PyObject * _obj ) override;
 
         bool is_none( PyObject * _obj ) const override;

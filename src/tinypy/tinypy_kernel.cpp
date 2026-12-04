@@ -2614,18 +2614,22 @@ namespace pybind
     //////////////////////////////////////////////////////////////////////////
     void tinypy_kernel::incref( PyObject * _object )
     {
-        if( _object != nullptr )
-        {
-            tinypy_retain( detail::value_cast( _object ) );
-        }
+        tinypy_retain( detail::value_cast( _object ) );
     }
     //////////////////////////////////////////////////////////////////////////
     void tinypy_kernel::decref( PyObject * _object )
     {
-        if( _object != nullptr )
-        {
-            tinypy_release( detail::value_cast( _object ) );
-        }
+        tinypy_release( detail::value_cast( _object ) );
+    }
+    //////////////////////////////////////////////////////////////////////////
+    void tinypy_kernel::xincref( PyObject * _object )
+    {
+        tinypy_xretain( detail::value_cast( _object ) );
+    }
+    //////////////////////////////////////////////////////////////////////////
+    void tinypy_kernel::xdecref( PyObject * _object )
+    {
+        tinypy_xrelease( detail::value_cast( _object ) );
     }
     //////////////////////////////////////////////////////////////////////////
     uint32_t tinypy_kernel::refcount( PyObject * _object )

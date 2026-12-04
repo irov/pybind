@@ -1427,6 +1427,16 @@ namespace pybind
         pybind::decref( _obj );
     }
     //////////////////////////////////////////////////////////////////////////
+    void python_kernel::xincref( PyObject * _obj )
+    {
+        pybind::xincref( _obj );
+    }
+    //////////////////////////////////////////////////////////////////////////
+    void python_kernel::xdecref( PyObject * _obj )
+    {
+        pybind::xdecref( _obj );
+    }
+    //////////////////////////////////////////////////////////////////////////
     uint32_t python_kernel::refcount( PyObject * _obj )
     {
         return pybind::refcount( _obj );
